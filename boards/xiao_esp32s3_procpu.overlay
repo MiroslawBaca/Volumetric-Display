@@ -1,0 +1,62 @@
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/led/led.h>
+#include <dt-bindings/pinctrl/esp32s3-pinctrl.h>
+
+/ {
+	chosen {
+		zephyr,led-strip = &ws2812;
+	};
+};
+
+/* Route SPI MOSI to GPIO1 (XIAO D0) for WS2812 data output. */
+&pinctrl {
+	spim2_ws2812_d0: spim2_ws2812_d0 {
+		group1 {
+			/* Keep SCLK/MISO on the default SPI pins. */
+			pinmux = <SPIM2_SCLK_GPIO7>, <SPIM2_MISO_GPIO8>;
+		};
+		group2 {
+			/* Drive WS2812 data on MOSI. */
+			pinmux = <SPIM2_MOSI_GPIO1>;
+			output-low;
+		};
+	};
+};
+
+&xiao_spi {
+	status = "okay";
+
+	/* Hold the line low when idle to reduce spurious transitions. */
+	line-idle-low;
+
+	/* Provide a dummy chip-select GPIO (not connected to the matrix).
+	 * This stabilizes the SPI controller configuration in the stack.
+	 */
+	cs-gpios = <&gpio0 6 GPIO_ACTIVE_LOW>; /* GPIO6 = XIAO D5 */
+
+	pinctrl-0 = <&spim2_ws2812_d0>;
+	pinctrl-names = "default";
+
+	ws2812: led_strip@0 {
+		compatible = "worldsemi,ws2812-spi";
+		reg = <0>;
+
+		/* 800 kHz WS2812 timing encoded as 8 SPI bits per symbol:
+		 * 800 kHz * 8 = 6.4 MHz
+		 */
+		spi-max-frequency = <6400000>;
+
+		/* Use 8-bit symbols for improved timing margin. */
+		bits-per-symbol = <8>;
+		spi-one-frame = <0xF8>;  /* 11111000 */
+		spi-zero-frame = <0xC0>; /* 11000000 */
+
+		chain-length = <60>;
+
+		/* WS2812 commonly uses GRB channel order. */
+		color-mapping = <LED_COLOR_ID_GREEN LED_COLOR_ID_RED LED_COLOR_ID_BLUE>;
+
+		/* Increase reset (latch) time for robustness. */
+		reset-delay = <300>;
+	};
+};

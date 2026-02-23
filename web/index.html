@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>POV – Control</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; }
+    .card { max-width: 720px; border: 1px solid #ccc; border-radius: 10px; padding: 16px; }
+    h2 { margin: 0 0 8px 0; }
+    .small { color: #555; font-size: 0.92rem; }
+    label { display: block; margin-top: 16px; }
+    input[type="range"] { width: 100%; }
+    input[type="file"] { width: 100%; margin-top: 6px; }
+    button { margin-top: 10px; padding: 8px 12px; }
+    #msg.ok { color: #0a7a0a; }
+    #msg.err { color: #b00020; }
+    code { background: #f3f3f3; padding: 2px 6px; border-radius: 6px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; }
+    .row > div { flex: 1 1 320px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Volumetric POV</h2>
+    <div class="small">
+      Controls: <b>refresh period</b> (µs per slice), <b>4 px marker</b>, and <b>POVHEX upload</b>.
+    </div>
+
+    <div class="row">
+      <div>
+        <label>
+          Slice period [µs]: <b><span id="valUs">…</span></b>
+        </label>
+        <input id="slider" type="range" min="2000" max="30000" step="10" value="3750" />
+        <div class="small">
+          Slices/rev: <b><span id="slices">12</span></b> • Estimated RPM: <b><span id="rpm">…</span></b>
+        </div>
+        <button id="applySpeed">Apply refresh</button>
+
+        <label style="margin-top:18px">
+          <input id="markerChk" type="checkbox" />
+          4 px marker (diagnostic)
+        </label>
+        <div class="small">
+          Uploading a POVHEX file automatically disables the marker.
+        </div>
+      </div>
+
+      <div>
+        <label>
+          Upload a <b>POVHEX</b> file (W=6 H=10 S=12):
+        </label>
+        <input id="fileInp" type="file" accept=".povhex,.txt" />
+        <button id="uploadBtn">Send to device</button>
+        <div class="small" style="margin-top:10px">
+          Format: <code>POVHEX W=6 H=10 S=12</code>, then blocks <code>S0</code>…<code>S11</code>,
+          each containing <code>H</code> rows of <code>W</code> values encoded as <code>RRGGBB</code>.
+        </div>
+      </div>
+    </div>
+
+    <div id="msg" class="small" style="margin-top:14px"></div>
+
+    <hr/>
+    <div class="small">
+      API:
+      <ul>
+        <li><code>GET /api/speed</code>, <code>POST /api/speed</code> (body: integer)</li>
+        <li><code>GET /api/marker</code>, <code>POST /api/marker</code> (body: 0 or 1)</li>
+        <li><code>POST /api/model</code> (body: POVHEX file content)</li>
+      </ul>
+    </div>
+  </div>
+
+<script>
+  const SLICES_PER_REV = 12;
+
+  const slider = document.getElementById('slider');
+  const valUsEl = document.getElementById('valUs');
+  const rpmEl = document.getElementById('rpm');
+  const msgEl = document.getElementById('msg');
+
+  const markerChk = document.getElementById('markerChk');
+  const fileInp = document.getElementById('fileInp');
+
+  function setMsg(text, ok) {
+    msgEl.textContent = text;
+    msgEl.className = ok ? 'small ok' : 'small err';
+  }
+
+  function computeRpm(us) {
+    if (!Number.isFinite(us) || us <= 0) return '—';
+    const rpm = 60000000 / (us * SLICES_PER_REV);
+    return rpm.toFixed(1);
+  }
+
+  function showSpeed(v) {
+    valUsEl.textContent = String(v);
+    slider.value = String(v);
+    rpmEl.textContent = computeRpm(v);
+  }
+
+  async function apiGetInt(path) {
+    const r = await fetch(path, { method: 'GET', cache: 'no-store' });
+    if (!r.ok) throw new Error('GET ' + path + ' HTTP ' + r.status);
+    const t = await r.text();
+    const v = parseInt(t, 10);
+    if (!Number.isFinite(v)) throw new Error('Invalid response: ' + t);
+    return v;
+  }
+
+  async function apiPostText(path, text) {
+    const r = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: text
+    });
+    const t = await r.text();
+    if (!r.ok) throw new Error('POST ' + path + ' HTTP ' + r.status + ' / ' + t.trim());
+    return t;
+  }
+
+  // UI: speed
+  slider.addEventListener('input', () => {
+    const v = parseInt(slider.value, 10);
+    valUsEl.textContent = slider.value;
+    rpmEl.textContent = computeRpm(v);
+  });
+
+  document.getElementById('applySpeed').addEventListener('click', async () => {
+    try {
+      const v = parseInt(slider.value, 10);
+      await apiPostText('/api/speed', String(v));
+      const realV = await apiGetInt('/api/speed');
+      showSpeed(realV);
+      setMsg('Refresh updated.', true);
+    } catch (e) {
+      setMsg('Failed to set refresh: ' + e.message, false);
+    }
+  });
+
+  // UI: marker
+  markerChk.addEventListener('change', async () => {
+    try {
+      const v = markerChk.checked ? '1' : '0';
+      await apiPostText('/api/marker', v);
+      const realV = await apiGetInt('/api/marker');
+      markerChk.checked = (realV !== 0);
+      setMsg('Marker updated.', true);
+    } catch (e) {
+      setMsg('Failed to set marker: ' + e.message, false);
+    }
+  });
+
+  // UI: upload
+  document.getElementById('uploadBtn').addEventListener('click', async () => {
+    try {
+      const f = fileInp.files && fileInp.files[0];
+      if (!f) {
+        setMsg('Select a POVHEX file.', false);
+        return;
+      }
+
+      const text = await f.text();
+      const resp = await apiPostText('/api/model', text);
+
+      // After a successful upload, the firmware disables the marker.
+      const m = await apiGetInt('/api/marker');
+      markerChk.checked = (m !== 0);
+
+      setMsg('Upload OK: ' + resp.trim(), true);
+    } catch (e) {
+      setMsg('Upload failed: ' + e.message, false);
+    }
+  });
+
+  // Initialize UI from the device
+  (async () => {
+    document.getElementById('slices').textContent = String(SLICES_PER_REV);
+
+    try {
+      const us = await apiGetInt('/api/speed');
+      showSpeed(us);
+    } catch (e) {
+      showSpeed(parseInt(slider.value, 10));
+    }
+
+    try {
+      const m = await apiGetInt('/api/marker');
+      markerChk.checked = (m !== 0);
+    } catch (e) {
+      markerChk.checked = true;
+    }
+
+    setMsg('Connected to device (or using defaults).', true);
+  })();
+</script>
+</body>
+</html>
